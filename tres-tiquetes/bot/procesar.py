@@ -28,9 +28,12 @@ DIA = {"2027-04-20": "mar 20 abr", "2027-04-22": "jue 22 abr", "2027-04-23": "vi
 # Si una aerolínea no publica el valor, no se inventa: la opción queda "sin dato" y no entra en el total.
 MALETA = {
     "T1": {"JetBlue": 192_520, "Avianca": 332_800},
-    "T3": {"United": 280_200, "United y COPA": 0, "American": 245_025},
+    "T3": {"United": 280_200, "American": 245_025},
 }
-NOTA_MALETA = {("T3", "United"): "pasando a la tarifa Economy, que la incluye", ("T3", "United y COPA"): "incluida en la tarifa",
+# Combinaciones cuyo precio Google oculta en la página de reserva ("Precio oculto porque podría ser incorrecto").
+# El valor de la lista de resultados no es confiable: se muestran con aviso, pero no entran en el total.
+PRECIO_OCULTO = {("T3", frozenset({"United", "COPA"}))}
+NOTA_MALETA = {("T3", "United"): "pasando a la tarifa Economy, que la incluye",
                ("T1", "Frontier"): "Frontier cobra la maleta aparte y su límite es de 18 kg"}
 CIUDAD = {"MDE": "Medellín", "BOG": "Bogotá", "MCO": "Orlando", "BZN": "Bozeman", "PTY": "Panamá", "MIA": "Miami", "FLL": "Fort Lauderdale",
           "SJU": "San Juan", "SAL": "San Salvador", "DEN": "Denver", "IAH": "Houston", "ORD": "Chicago", "LAX": "Los Ángeles",
@@ -124,7 +127,8 @@ def preparar(sec, o):
     else:
         o["maleta"] = MALETA[sec].get(o["al"])
         o["nota"] = NOTA_MALETA.get((sec, o["al"]), "")
-    o["total"] = None if o["maleta"] is None else o["tarifa"] + o["maleta"]
+    o["oculto"] = (sec, frozenset(re.split(r", | y ", o["al"]))) in PRECIO_OCULTO
+    o["total"] = None if o["oculto"] or o["maleta"] is None else o["tarifa"] + o["maleta"]
     al = []
     if sec == "T1":
         ent = next((k for k, s in enumerate(o["segs"]) if s["a"] in EEUU_ENTRADA), None)
@@ -178,9 +182,13 @@ def mas(o):
     h, m = map(int, o["sale"].split(":")); return " (+1 día)" if tuple(map(int, o["llega"].split(":"))) < (h, m) or o["min"] > 24 * 60 else ""
 def horario(o): return f"{h12(o['sale'])} → {h12(o['llega'])}{mas(o)}"
 def maleta_txt(o):
+    if o["oculto"]: return "Precio sin confirmar: Google lo oculta al reservar porque podría ser incorrecto"
     if o["maleta"] is None: return f"Tarifa {plata(o['tarifa'])} · costo de la maleta sin dato" + (f". {o['nota']}" if o["nota"] else "")
     if o["maleta"] == 0: return f"Maleta de 23 kg {o['nota']}"
     return f"Tarifa {plata(o['tarifa'])} + maleta {plata(o['maleta'])}" + (f" ({o['nota']})" if o["nota"] else "")
+def maleta_rep(sec, o):
+    if sec.startswith("T2"): return "🧳 maleta de 23 kg ya sumada por Google"
+    return f"🧳 tarifa {plata(o['tarifa'])} + maleta {plata(o['maleta'])}" + (" (tarifa Economy, que la incluye)" if (sec, o["al"]) == ("T3", "United") else "")
 def clase(t): return "na" if t is None else "meta" if t <= META else "lejos"
 def visto(sec):
     v = E["tramos"].get(sec, {}).get("visto")
@@ -196,10 +204,10 @@ def tarjeta(sec, o, abierta):
             m = o["esc"][k] if k < len(o["esc"]) else None
             li += f'<li class="esc"><span class="t"></span><span class="a">Escala en {e(ciudad(s["a"]))}' + (f": {dur(m)}" if m else "") + '</span></li>'
     li += f'<li><span class="t">{h12(o["llega"])}</span><span class="a"><b>{e(ciudad(a))}</b> {a}{mas(o)}</span><span class="n"></span></li>'
-    precio = plata(o["total"]) if o["total"] is not None else plata(o["tarifa"]) + " + maleta"
+    precio = plata(o["total"]) if o["total"] is not None else "Sin confirmar" if o["oculto"] else plata(o["tarifa"]) + " + maleta"
     chips = "".join(f'<span class="{"ojo" if w else ""}">{e(t)}</span>' for w, t in o["alertas"])
     return (f'<details class="op"{" open" if abierta else ""}><summary><span class="sn">{e(o["al"].replace("COPA", "Copa"))}</span><span class="sp"><b>{precio}</b></span>'
-            f'<span class="sa">{horario(o)} · {e(via(o))} · {dur(o["min"])}</span></summary><div class="cuerpo"><div class="chips"><span class="{"ojo" if o["maleta"] is None else ""}">{e(maleta_txt(o))}</span>{chips}</div>'
+            f'<span class="sa">{horario(o)} · {e(via(o))} · {dur(o["min"])}</span></summary><div class="cuerpo"><div class="chips"><span class="{"ojo" if o["total"] is None else ""}">{e(maleta_txt(o))}</span>{chips}</div>'
             f'<div class="tramos"><div class="tramo"><h3>{e(DIA[f])} <span>{dur(o["min"])}</span></h3><ol>{li}</ol></div></div>'
             f'<a class="btn" href="{e(enlace(f, de, a, o["segs"]))}" target="_blank" rel="noopener">Ver y reservar en Google Flights</a></div></details>')
 
@@ -257,8 +265,9 @@ page = f'''<!DOCTYPE html>
 {graf}
 <section class="band suave"><details class="info"><summary>¿Cómo leer esta página?</summary><div class="cuerpo">
 <p><b>Qué incluye el precio.</b> Cada tiquete es solo ida para 1 persona, en pesos con impuestos, con bolso personal, equipaje de mano y 1 maleta de bodega de 23 kg. El total suma los tres.</p>
-<p><b>Costo de la maleta.</b> De Orlando a Bozeman, Google ya la suma al precio. En los otros dos tiquetes se agrega lo que mostraba la página de reserva el 15 de diciembre de 2026: JetBlue {plata(192520)}, Avianca {plata(332800)}, American {plata(245025)}, United {plata(280200)} y United con Copa, incluida. Puede cambiar: confírmalo antes de pagar.</p>
+<p><b>Costo de la maleta.</b> De Orlando a Bozeman, Google ya la suma al precio. En los otros dos tiquetes se agrega lo que mostraba la página de reserva el 15 de diciembre de 2026: JetBlue {plata(192520)}, Avianca {plata(332800)}, American {plata(245025)} y United {plata(280200)}, que es lo que cuesta pasar a la tarifa Economy con maleta. Puede cambiar: confírmalo antes de pagar.</p>
 <p><b>Opciones "+ maleta".</b> Frontier, Copa y otras no muestran el valor de la maleta. No entran en el total.</p>
+<p><b>Opciones "Sin confirmar".</b> En los vuelos de United con Copa, Google oculta el precio al reservar porque podría ser incorrecto. Se muestran, pero no entran en el total.</p>
 <p><b>Equipaje de mano.</b> Las tarifas consultadas incluyen una maleta de cabina. Revisa el límite de peso de cada aerolínea si llevas 10 kg.</p>
 <p><b>Compra por separado.</b> Son tres reservas independientes. Si cambia un vuelo, las otras dos no se ajustan solas.</p></div></details></section>
 <footer class="band"><p>Precios de Google Flights. Cambian a toda hora: confirma antes de pagar. Se revisa cada 2 horas hasta el 19 de abril de 2027.</p></footer>
@@ -274,6 +283,7 @@ if M:
     L.append(f"✅ {plata(META - t)} por debajo de tus {plata(META)}." if t <= META else f"Faltan {plata(t - META)} para llegar a {plata(META)}.")
     for k, (s, o) in enumerate(M["ops"], 1):
         L.append(f"{k}. {TITULO[s]}, {DIA[BUSQ[s][0]]}: {plata(o['total'])} · {o['al'].replace('COPA', 'Copa')} · {horario(o)} · {via(o)}")
+        L.append(f"   {maleta_rep(s, o)}")
     otras = [c for c in variantes if c is not M]
     if otras: L.append("Otras: " + " · ".join(f"{c['nombre']} {plata(c['total'])}" for c in otras))
 else: L.append("✈️ Todavía no hay precios para los 3 tiquetes.")
